@@ -3,6 +3,7 @@ package main
 import (
 	"log"
 	"sync"
+	"net"
 )
 
 type Database struct {
@@ -23,4 +24,25 @@ func NewDatabase() *Database {
 func main() {
 	log.Println("starting cute-db")
 	db := NewDatabase()
+
+	portListener, err := net.Listen("tcp", "127.0.0.1:8080")
+	if err != nil {
+		log.Fatal("Failed to create listener on 127.0.0.1:8080")
+	}
+
+	log.Print("cute-db started")
+
+	for {
+		clientConnection, err := portListener.Accept()
+		if err != nil {
+			log.Println("failed to accept connection from client", err)
+			continue
+		}
+
+		go clientHandler(clientConnection, db)
+	}
+}
+
+func clientHandler(conn net.Conn, db *Database) {
+	defer conn.Close()
 }

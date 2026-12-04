@@ -1,14 +1,23 @@
 package main
 
 import (
+	"bytes"
+	"io"
 	"log"
-	"sync"
 	"net"
+	"sync"
+	"strings"
 )
 
 type Database struct {
-	data map[string]string 
-	mu sync.RWMutex
+	data map[string]string
+	mu   sync.RWMutex
+}
+
+type Query struct {
+	operation string
+	key       string
+	value     string
 }
 
 func (db *Database) Set(key, value string) {
@@ -29,7 +38,7 @@ func (db *Database) Get(key string) (string, bool) {
 func (db *Database) Del(key string) bool {
 	db.mu.Lock()
 	defer db.mu.Unlock()
-	
+
 	_, ok := db.data[key]
 	if ok {
 		delete(db.data, key)
@@ -37,6 +46,27 @@ func (db *Database) Del(key string) bool {
 	return ok
 }
 
+func QueryFormatter(query string) Query {
+	result := Query{operation: "", key: "", value: ""}
+
+	return result
+}
+
+func QueryHandler(query bytes.Buffer, db *Database) {
+	fmtQuery := QueryFormatter(query.String())
+
+	switch fmtQuery.operation {
+	case "SET":
+		return db.Set(fmtQuery.key, fmtQuery.value)
+	case "GET":
+		return db.Get(fmtQuery.key)
+	case "DEL":
+		return db.Del(fmtQuery.key)
+	default:
+		log.Println("invalid query")
+		return
+	}
+}
 
 func NewDatabase() *Database {
 	return &Database{
@@ -68,4 +98,22 @@ func main() {
 
 func clientHandler(conn net.Conn, db *Database) {
 	defer conn.Close()
+
+	buf := make([]byte, 1)
+	var query bytes.Buffer
+
+	for {
+		n, err := conn.Read(buf)
+		if err != nil && err != io.EOF {
+			log.Println("error while reading....", err)
+			return
+		}
+
+		query.Write(buf[:n])
+
+		if buf[0] == '\n' {
+			res, err := QueryHandler(query, db)
+			query.Reset()
+		}
+	}
 }

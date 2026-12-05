@@ -5,8 +5,8 @@ import (
 	"io"
 	"log"
 	"net"
-	"sync"
 	"strings"
+	"sync"
 )
 
 type Database struct {
@@ -14,10 +14,10 @@ type Database struct {
 	mu   sync.RWMutex
 }
 
-type Query struct {
-	operation string
-	key       string
-	value     string
+func NewDatabase() *Database {
+	return &Database{
+		data: make(map[string]string),
+	}
 }
 
 func (db *Database) Set(key, value string) {
@@ -46,53 +46,71 @@ func (db *Database) Del(key string) bool {
 	return ok
 }
 
+type Query struct {
+	operation string
+	key       string
+	value     string
+}
+
+type QueryResult struct {
+	operation  string
+	successful bool
+	value      string
+	error      string
+}
+
 func QueryFormatter(query string) Query {
 	result := Query{operation: "", key: "", value: ""}
 
 	return result
 }
 
-func QueryHandler(query bytes.Buffer, db *Database) {
-	fmtQuery := QueryFormatter(query.String())
+func QueryHandler(query bytes.Buffer, db *Database) QueryResult {
+	fmtQuery := QueryFormatter(strings.TrimRight(query.String(), "\r\n"))
+	result := QueryResult{
+		operation:  fmtQuery.operation,
+		successful: false,
+		value:      "",
+		error:      "",
+	}
 
 	switch fmtQuery.operation {
 	case "SET":
-		return db.Set(fmtQuery.key, fmtQuery.value)
+		db.Set(fmtQuery.key, fmtQuery.value)
+		result.successful = true
+		return result
 	case "GET":
-		return db.Get(fmtQuery.key)
+		result.value, result.successful = db.Get(fmtQuery.key)
+		return result
 	case "DEL":
-		return db.Del(fmtQuery.key)
+		result.successful = db.Del(fmtQuery.key)
+		return result
 	default:
-		log.Println("invalid query")
-		return
+		result.error = "invalid query"
+		return result
 	}
 }
 
-func NewDatabase() *Database {
-	return &Database{
-		data: make(map[string]string),
-	}
-}
-
-func main() {
-	log.Println("starting cute-db")
-	db := NewDatabase()
-
-	portListener, err := net.Listen("tcp", "127.0.0.1:8080")
-	if err != nil {
-		log.Fatal("Failed to create listener on 127.0.0.1:8080")
+func formatResponse(res QueryResult) string {
+	if res.error != "" {
+		return "ERR " + res.error + "\n"
 	}
 
-	log.Print("cute-db started")
-
-	for {
-		clientConnection, err := portListener.Accept()
-		if err != nil {
-			log.Println("failed to accept connection from client", err)
-			continue
+	switch res.operation {
+	case "SET":
+		return "OK\n"
+	case "GET":
+		if res.successful {
+			return "VALUE " + res.value + "\n"
 		}
-
-		go clientHandler(clientConnection, db)
+		return "NOTFOUND\n"
+	case "DEL":
+		if res.successful {
+			return "DELETED\n"
+		}
+		return "NOTFOUND\n"
+	default:
+		return "ERR unknown operation\n"
 	}
 }
 
@@ -112,8 +130,35 @@ func clientHandler(conn net.Conn, db *Database) {
 		query.Write(buf[:n])
 
 		if buf[0] == '\n' {
-			res, err := QueryHandler(query, db)
+			res := QueryHandler(query, db)
 			query.Reset()
+
+			if _, err := conn.Write([]byte(formatResponse(res))); err != nil {
+				log.Println("error while writing....", err)
+				return
+			}
 		}
+	}
+}
+
+func main() {
+	log.Println("starting cute-db")
+	db := NewDatabase()
+
+	portListener, err := net.Listen("tcp", "127.0.0.1:7000")
+	if err != nil {
+		log.Fatal("Failed to create listener on 127.0.0.1:7000")
+	}
+
+	log.Print("cute-db started")
+
+	for {
+		clientConnection, err := portListener.Accept()
+		if err != nil {
+			log.Println("failed to accept connection from client", err)
+			continue
+		}
+
+		go clientHandler(clientConnection, db)
 	}
 }

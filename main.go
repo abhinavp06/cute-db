@@ -3,6 +3,8 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"errors"
+	"fmt"
 	"hash/crc32"
 	"io"
 	"log"
@@ -19,6 +21,7 @@ const (
 
 type WAL struct {
 	file *os.File
+	path string
 }
 
 func OpenWAL(path string) (*WAL, error) {
@@ -26,7 +29,7 @@ func OpenWAL(path string) (*WAL, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &WAL{file: f}, nil
+	return &WAL{file: f, path: path}, nil
 }
 
 func (w *WAL) Append(op byte, key, value string) error {
@@ -46,6 +49,68 @@ func (w *WAL) Append(op byte, key, value string) error {
 		return err
 	}
 	return w.file.Sync()
+}
+
+func (w *WAL) Replay(db *Database) error {
+	data, err := os.ReadFile(w.path)
+	if err != nil {
+		return err
+	}
+
+	pos := 0
+	for pos+8 <= len(data) {
+		length := int(binary.BigEndian.Uint32(data[pos:]))
+		checksum := binary.BigEndian.Uint32(data[pos+4:])
+		start := pos + 8
+
+		if length > len(data)-start {
+			break
+		}
+
+		payload := data[start : start+length]
+		if crc32.ChecksumIEEE(payload) != checksum {
+			return fmt.Errorf("checksum mismatch at offset %d", pos)
+		}
+
+		op, key, value, err := decodeRecord(payload)
+		if err != nil {
+			return fmt.Errorf("bad record at offset %d: %w", pos, err)
+		}
+
+		switch op {
+		case opSet:
+			db.data[key] = value
+		case opDel:
+			delete(db.data, key)
+		default:
+			return fmt.Errorf("unknown op %d at offset %d", op, pos)
+		}
+
+		pos = start + length
+	}
+	return nil
+}
+
+func decodeRecord(payload []byte) (byte, string, string, error) {
+	if len(payload) < 1+4 {
+		return 0, "", "", errors.New("payload too short")
+	}
+	op := payload[0]
+
+	keyLen := int(binary.BigEndian.Uint32(payload[1:5]))
+	rest := payload[5:]
+	if keyLen > len(rest)-4 {
+		return 0, "", "", errors.New("key length exceeds payload")
+	}
+	key := string(rest[:keyLen])
+	rest = rest[keyLen:]
+
+	valueLen := int(binary.BigEndian.Uint32(rest[:4]))
+	rest = rest[4:]
+	if valueLen != len(rest) {
+		return 0, "", "", errors.New("value length mismatch")
+	}
+	return op, key, string(rest), nil
 }
 
 type Database struct {
@@ -223,6 +288,10 @@ func main() {
 		log.Fatal("failed to open WAL: ", err)
 	}
 	db := NewDatabase(wal)
+
+	if err := wal.Replay(db); err != nil {
+		log.Fatal("failed to replay WAL: ", err)
+	}
 
 	portListener, err := net.Listen("tcp", "127.0.0.1:7000")
 	if err != nil {

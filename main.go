@@ -60,9 +60,18 @@ type QueryResult struct {
 }
 
 func QueryFormatter(query string) Query {
-	result := Query{operation: "", key: "", value: ""}
+	parts := strings.SplitN(query, " ", 3)
 
-	return result
+	switch {
+	case len(parts) == 3 && parts[0] == "SET" && parts[1] != "":
+		return Query{operation: "SET", key: parts[1], value: parts[2]}
+	case len(parts) == 2 && parts[0] == "GET" && parts[1] != "":
+		return Query{operation: "GET", key: parts[1]}
+	case len(parts) == 2 && parts[0] == "DEL" && parts[1] != "":
+		return Query{operation: "DEL", key: parts[1]}
+	default:
+		return Query{}
+	}
 }
 
 func QueryHandler(query bytes.Buffer, db *Database) QueryResult {

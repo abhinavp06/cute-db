@@ -4,3 +4,6 @@
 # Test binaries and coverage output from `go test`
 *.test
 *.out
+
+# WAL
+cute-db.log

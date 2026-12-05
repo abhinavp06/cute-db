@@ -2,29 +2,74 @@ package main
 
 import (
 	"bytes"
+	"encoding/binary"
+	"hash/crc32"
 	"io"
 	"log"
 	"net"
+	"os"
 	"strings"
 	"sync"
 )
 
+const (
+	opSet byte = 1
+	opDel byte = 2
+)
+
+type WAL struct {
+	file *os.File
+}
+
+func OpenWAL(path string) (*WAL, error) {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+	if err != nil {
+		return nil, err
+	}
+	return &WAL{file: f}, nil
+}
+
+func (w *WAL) Append(op byte, key, value string) error {
+	payload := make([]byte, 0, 1+4+len(key)+4+len(value))
+	payload = append(payload, op)
+	payload = binary.BigEndian.AppendUint32(payload, uint32(len(key)))
+	payload = append(payload, key...)
+	payload = binary.BigEndian.AppendUint32(payload, uint32(len(value)))
+	payload = append(payload, value...)
+
+	record := make([]byte, 0, 8+len(payload))
+	record = binary.BigEndian.AppendUint32(record, uint32(len(payload)))
+	record = binary.BigEndian.AppendUint32(record, crc32.ChecksumIEEE(payload))
+	record = append(record, payload...)
+
+	if _, err := w.file.Write(record); err != nil {
+		return err
+	}
+	return w.file.Sync()
+}
+
 type Database struct {
 	data map[string]string
+	wal  *WAL
 	mu   sync.RWMutex
 }
 
-func NewDatabase() *Database {
+func NewDatabase(wal *WAL) *Database {
 	return &Database{
 		data: make(map[string]string),
+		wal:  wal,
 	}
 }
 
-func (db *Database) Set(key, value string) {
+func (db *Database) Set(key, value string) error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
+	if err := db.wal.Append(opSet, key, value); err != nil {
+		return err
+	}
 	db.data[key] = value
+	return nil
 }
 
 func (db *Database) Get(key string) (string, bool) {
@@ -35,15 +80,18 @@ func (db *Database) Get(key string) (string, bool) {
 	return value, ok
 }
 
-func (db *Database) Del(key string) bool {
+func (db *Database) Del(key string) (bool, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 
-	_, ok := db.data[key]
-	if ok {
-		delete(db.data, key)
+	if _, ok := db.data[key]; !ok {
+		return false, nil
 	}
-	return ok
+	if err := db.wal.Append(opDel, key, ""); err != nil {
+		return false, err
+	}
+	delete(db.data, key)
+	return true, nil
 }
 
 type Query struct {
@@ -85,14 +133,22 @@ func QueryHandler(query bytes.Buffer, db *Database) QueryResult {
 
 	switch fmtQuery.operation {
 	case "SET":
-		db.Set(fmtQuery.key, fmtQuery.value)
+		if err := db.Set(fmtQuery.key, fmtQuery.value); err != nil {
+			result.error = "write failed"
+			return result
+		}
 		result.successful = true
 		return result
 	case "GET":
 		result.value, result.successful = db.Get(fmtQuery.key)
 		return result
 	case "DEL":
-		result.successful = db.Del(fmtQuery.key)
+		deleted, err := db.Del(fmtQuery.key)
+		if err != nil {
+			result.error = "write failed"
+			return result
+		}
+		result.successful = deleted
 		return result
 	default:
 		result.error = "invalid query"
@@ -161,7 +217,12 @@ func clientHandler(conn net.Conn, db *Database) {
 
 func main() {
 	log.Println("starting cute-db")
-	db := NewDatabase()
+
+	wal, err := OpenWAL("cute-db.log")
+	if err != nil {
+		log.Fatal("failed to open WAL: ", err)
+	}
+	db := NewDatabase(wal)
 
 	portListener, err := net.Listen("tcp", "127.0.0.1:7000")
 	if err != nil {

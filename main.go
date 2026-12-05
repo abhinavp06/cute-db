@@ -131,21 +131,30 @@ func clientHandler(conn net.Conn, db *Database) {
 
 	for {
 		n, err := conn.Read(buf)
-		if err != nil && err != io.EOF {
-			log.Println("error while reading....", err)
-			return
+
+		if n > 0 {
+			query.Write(buf[:n])
+
+			if buf[n-1] == '\n' {
+				res := QueryHandler(query, db)
+				query.Reset()
+
+				if _, err := conn.Write([]byte(formatResponse(res))); err != nil {
+					log.Println("error while writing....", err)
+					return
+				}
+			}
 		}
 
-		query.Write(buf[:n])
-
-		if buf[0] == '\n' {
-			res := QueryHandler(query, db)
-			query.Reset()
-
-			if _, err := conn.Write([]byte(formatResponse(res))); err != nil {
-				log.Println("error while writing....", err)
-				return
+		if err == io.EOF {
+			if query.Len() > 0 {
+				log.Println("discarding partial command at EOF")
 			}
+			return
+		}
+		if err != nil {
+			log.Println("error while reading....", err)
+			return
 		}
 	}
 }

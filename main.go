@@ -62,13 +62,17 @@ func (w *WAL) Replay(db *Database) error {
 		length := int(binary.BigEndian.Uint32(data[pos:]))
 		checksum := binary.BigEndian.Uint32(data[pos+4:])
 		start := pos + 8
+		end := start + length
 
-		if length > len(data)-start {
-			break
+		if end > len(data) {
+			return w.truncateTail(pos, len(data))
 		}
 
-		payload := data[start : start+length]
+		payload := data[start:end]
 		if crc32.ChecksumIEEE(payload) != checksum {
+			if end == len(data) {
+				return w.truncateTail(pos, len(data))
+			}
 			return fmt.Errorf("checksum mismatch at offset %d", pos)
 		}
 
@@ -86,9 +90,21 @@ func (w *WAL) Replay(db *Database) error {
 			return fmt.Errorf("unknown op %d at offset %d", op, pos)
 		}
 
-		pos = start + length
+		pos = end
+	}
+
+	if pos < len(data) {
+		return w.truncateTail(pos, len(data))
 	}
 	return nil
+}
+
+func (w *WAL) truncateTail(offset, size int) error {
+	log.Printf("truncating torn tail: %d bytes at offset %d", size-offset, offset)
+	if err := w.file.Truncate(int64(offset)); err != nil {
+		return err
+	}
+	return w.file.Sync()
 }
 
 func decodeRecord(payload []byte) (byte, string, string, error) {
